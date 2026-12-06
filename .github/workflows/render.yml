@@ -1,0 +1,85 @@
+name: Render film (MP4)
+
+# Renders পানের বাটা on GitHub-hosted runners: 13 parallel chunks -> merged MP4.
+# Trigger: push to main (src/ or public/ changed) or "Run workflow" button.
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "public/**", ".github/workflows/render.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  chunks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: "00", range: "0-2899" }
+          - { id: "01", range: "2900-5799" }
+          - { id: "02", range: "5800-8699" }
+          - { id: "03", range: "8700-11599" }
+          - { id: "04", range: "11600-14499" }
+          - { id: "05", range: "14500-17399" }
+          - { id: "06", range: "17400-20299" }
+          - { id: "07", range: "20300-23199" }
+          - { id: "08", range: "23200-26099" }
+          - { id: "09", range: "26100-28999" }
+          - { id: "10", range: "29000-31899" }
+          - { id: "11", range: "31900-34799" }
+          - { id: "12", range: "34800-34834" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: System libs for headless Chrome + fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libasound2t64 libxrandr2 libxkbcommon-x11-0 \
+            libxfixes3 libxcomposite1 libxdamage1 libgbm-dev libcups2 libatk-bridge2.0-0 fonts-noto-core
+      - run: npm ci
+      - run: npx remotion browser ensure
+      - name: Render chunk ${{ matrix.id }} (frames ${{ matrix.range }})
+        run: |
+          mkdir -p out
+          npx remotion render src/remotion/index.ts PaanBata out/chunk-${{ matrix.id }}.mp4 \
+            --frames=${{ matrix.range }} --codec=h264 --crf=20 --pixel-format=yuv420p \
+            --audio-codec=aac --concurrency=100% --log=info
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.id }}
+          path: out/chunk-${{ matrix.id }}.mp4
+          retention-days: 3
+
+  merge:
+    needs: chunks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+          pattern: chunk-*
+          merge-multiple: true
+      - name: Concatenate
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          for f in $(ls parts | sort); do echo "file 'parts/$f'"; done > list.txt
+          cat list.txt
+          ffmpeg -y -f concat -safe 0 -i list.txt -c:v copy -c:a aac -b:a 192k -movflags +faststart paan-bata.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paan-bata-final
+          path: paan-bata.mp4
+      - name: Publish as GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "render-${{ github.run_number }}" paan-bata.mp4 \
+            --repo "${{ github.repository }}" --title "পানের বাটা — render #${{ github.run_number }}" \
+            --notes "Full film, 1920x1080 30fps, narration + SFX + music." || true
