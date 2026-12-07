@@ -5,7 +5,11 @@ name: Render film (MP4)
 on:
   push:
     branches: [main]
-    paths: ["src/**", "public/**", ".github/workflows/render.yml"]
+    # AUDIT FIX R3: the old trigger was push-only, so a re-render after a failed
+    # merge job meant re-running the whole 13-chunk matrix. The cheap verify job
+    # (ci.yml) now runs first; this one only spends 26 minutes of coder time when
+    # the film actually changed or somebody asks for it.
+    paths: ["src/**", "public/**", "tools/**", ".github/workflows/render.yml"]
   workflow_dispatch:
 
 permissions:

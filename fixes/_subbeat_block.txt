@@ -1,0 +1,53 @@
+
+// AUDIT FIX A1/A2 — sub-beats.
+// 18 of the 48 shots held one camera setup for 27-99s (shot 27 alone ran 99.2s
+// with 4 keys, i.e. frozen for 80s). content.ts §5 says the camera must move
+// BEFORE the line starts, so instead of re-authoring 18 shots by hand we derive
+// a camera key per caption beat: push in on the speaker for dialogue, then
+// re-establish the wide. Explicit camAbs still wins — this only fills the gaps.
+const SUBBEAT_MIN_SECONDS = 12;
+const SUBBEAT_MAX_KEYS = 6;
+const subBeatCache = new WeakMap();
+function subBeats(shot, idx) {
+  const cached = subBeatCache.get(shot);
+  if (cached) return cached;
+  const end = Ro(idx);
+  const dur = end - shot.at;
+  const existing = shot.camAbs ?? null;
+  let out = existing;
+  if (dur > SUBBEAT_MIN_SECONDS && (!existing || existing.length < SUBBEAT_MAX_KEYS)) {
+    const beats = CAPTIONS.filter((c) => c.e > shot.at && c.s < end);
+    const castKeys = Object.keys(shot.cast);
+    const guessWide = castKeys.length
+      ? castKeys.reduce((a, k) => a + shot.cast[k].keys[0].x, 0) / castKeys.length
+      : 960;
+    const wide = [Math.max(620, Math.min(1300, guessWide)), castKeys.length > 2 ? 1.16 : 1.24];
+    const keys = [[shot.at + 0.02, wide[0], 660, wide[1]]];
+    // coverage is a TOGGLE: wide -> push in -> wide -> push in.
+    let mode = "wide", lastWho = null;
+    const different = (k) => {
+      const p = keys[keys.length - 1];
+      return Math.abs(k[1] - p[1]) > 60 || Math.abs(k[3] - p[3]) > 0.06 || Math.abs(k[2] - p[2]) > 40;
+    };
+    for (const c of beats) {
+      const t0 = Math.max(shot.at + 0.3, c.s - 0.45);      // move BEFORE the line
+      if (t0 >= end - 0.6) continue;
+      const who = speakerOf(shot, c);
+      const puppet = who && shot.cast[who] ? shot.cast[who].keys[0] : null;
+      let k;
+      if (puppet && mode === "wide" && who !== lastWho) {
+        k = [t0, Math.max(400, Math.min(1520, puppet.x)), 680, 1.42, 1];
+        mode = "dialogue"; lastWho = who;
+      } else if (mode === "dialogue") {
+        k = [t0, wide[0], 660, wide[1], 1];
+        mode = "wide"; lastWho = null;
+      } else {
+        continue;
+      }
+      if (different(k)) keys.push(k);
+    }
+    if (keys.length > 1) out = keys;
+  }
+  subBeatCache.set(shot, out);
+  return out;
+}

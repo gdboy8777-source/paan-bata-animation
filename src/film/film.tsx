@@ -4598,7 +4598,10 @@ const SM = ({ a: t, look: r, f: a }) => {
       h = t.walk ? Math.sin(t.walk * 0.42) : 0,
       p = t.walk ? Math.abs(h) * -7 : 0,
       y = t.scale * (a.size ?? 1),
-      v = t.seated ? vM : 0,
+      // AUDIT FIX S7: 1 = standing, 0 = fully seated. Seat height and the body
+      // path both interpolate on it, so sitting down / standing up becomes a
+      // move instead of a cut.
+      v = vM * (1 - (t.standU ?? (t.seated ? 0 : 1))),
       b = a.bottom === "lungi" ? -48 : -52,
       w = im("L", t.L),
       S = im("R", t.R),
@@ -4622,34 +4625,53 @@ const SM = ({ a: t, look: r, f: a }) => {
     }
     const A = a.bottom === "lungi",
       R = A ? `url(#chk-${a.bottomColor.slice(1)}-${i})` : a.bottomColor,
-      k = t.seated
-        ? "M -50,-162 Q -118,-150 -128,-96 Q -70,-86 0,-86 Q 70,-86 128,-96 Q 118,-150 50,-162 Z"
-        : a.bottom === "pants"
+      su = t.standU ?? (t.seated ? 0 : 1),
+      // the seated dome and the standing skirt share the same top edge, so
+      // blending them is a lower-edge morph — no cross-fade needed
+      skirtSeated =
+        "M -50,-162 Q -118,-150 -128,-96 Q -70,-86 0,-86 Q 70,-86 128,-96 Q 118,-150 50,-162 Z",
+      skirtStanding =
+        a.bottom === "pants"
           ? ""
           : A
             ? "M -50,-158 L 50,-158 L 62,-48 L -62,-48 Z"
-            : `M -50,-162 Q -76,-100 -84,${b} L 84,${b} Q 76,-100 50,-162 Z`;
+            : `M -50,-162 Q -76,-100 -84,${b} L 84,${b} Q 76,-100 50,-162 Z`,
+      k = su >= 0.85 ? skirtStanding : skirtSeated;
     return c.jsxs("g", {
       transform: `translate(${t.x},${t.y}) scale(${t.flip ? -y : y},${y})`,
       children: [
+        // AUDIT FIX V9: a single 16%-alpha plum ellipse vanished on the warm
+        // wood floor, so every character looked pasted on. Two shapes now:
+        // a tight contact shadow under the feet plus a wider cast shadow pushed
+        // to the LEFT (key light is from the right, per the style kit) — the
+        // overlap reads as the spec's toon crescent. Still only 2 ellipses.
         c.jsx("ellipse", {
           cx: 0,
-          cy: 6,
-          rx: t.seated ? 120 : 92,
+          cy: 7,
+          rx: t.seated ? 96 : 74,
+          ry: 12,
+          fill: "rgba(58,26,40,0.30)",
+        }),
+        c.jsx("ellipse", {
+          cx: -34,
+          cy: 4,
+          rx: t.seated ? 132 : 104,
           ry: 15,
-          fill: Oe.shadow,
+          fill: "rgba(110,52,72,0.17)",
         }),
         c.jsxs("g", {
           transform: `translate(${d},${p})`,
           children: [
-            !t.seated &&
+            // AUDIT FIX S7: legs stay drawn through the stand-up transition
+            t.standU > 0.001 &&
               [-1, 1].map((O) => {
-                const _ = h * 18 * O,
+                const _ = (h * 18 + (t.standU < 1 ? t.standU * 3 : 0)) * O,
                   D = t.walk ? Math.max(0, h * O) * 12 : 0;
                 return c.jsxs(
                   "g",
                   {
                     transform: `translate(${O * 24 + _},${-D})`,
+                    opacity: Math.min(1, t.standU * 1.4),
                     children: [
                       c.jsx("rect", {
                         x: -6,
@@ -4712,21 +4734,24 @@ const SM = ({ a: t, look: r, f: a }) => {
                         strokeWidth: sr,
                         strokeLinejoin: "round",
                       }),
-                      !t.seated &&
+                      // AUDIT FIX S7: hems follow the same stand-up ramp
+                      su > 0.5 &&
                         A &&
                         c.jsx("path", {
                           d: "M -61,-58 L 61,-58 L 62,-48 L -62,-48 Z",
                           fill: a.hem,
                           stroke: Le,
                           strokeWidth: 3,
+                          opacity: Math.min(1, (su - 0.5) * 2),
                         }),
-                      !t.seated &&
+                      su > 0.5 &&
                         !A &&
                         c.jsx("path", {
                           d: `M -83,${b - 10} L 83,${b - 10} L 84,${b} L -84,${b} Z`,
                           fill: a.hem,
                           stroke: Le,
                           strokeWidth: 3,
+                          opacity: Math.min(1, (su - 0.5) * 2),
                         }),
                       t.seated &&
                         c.jsx("path", {
@@ -4959,11 +4984,19 @@ const b6 = (t) => {
 function cs(t, r, a) {
   const i = t.cast[r],
     l = RM(i, a),
+    // AUDIT FIX S7: a puppet can declare WHEN it sits / stands.
+    //   { seat: true,  seatOn:  12.5 }  -> standing at 12.5s, seated 0.55s later
+    //   { seat: false, seatOff: 140.0 } -> starts standing up at 140s
+    _seatOn = i.keys.filter((k) => k.seatOn !== void 0).map((k) => k.seatOn).filter((v) => v <= a).pop(),
+    _seatOff = i.keys.filter((k) => k.seatOff !== void 0).map((k) => k.seatOff).filter((v) => v <= a).pop(),
+    _sitProg = _seatOn === void 0 ? 1 : Math.max(0, Math.min(1, (a - _seatOn) / 0.55)),
+    _standProg = _seatOff === void 0 ? 0 : Math.max(0, Math.min(1, (a - _seatOff) / 0.55)),
     d = !!To(i.keys, "seat", a)?.key.seat,
     h = p6[i.look],
     p = (i.scale ?? 1) * (0.9 + (l.y - 915) * 0.0016),
     y = l.y - (405 - (d ? AM : 0)) * p * (h.size ?? 1);
-  return { spec: i, p: l, seated: d, scale: p, head: { x: l.x, y } };
+  const standU = d ? Math.max(0, Math.min(1, 1 - _sitProg + _standProg)) : 1;
+  return { spec: i, p: l, seated: d, standU, scale: p, head: { x: l.x, y } };
 }
 function LM(t, r, a, i) {
   const l = t.cast[r],
@@ -5057,7 +5090,7 @@ function NM(t) {
 }
 function _M(t, r, a) {
   const i = a / FPS - LEAD_IN,
-    { spec: l, p: u, seated: d, scale: h, head: p } = cs(t, r, i),
+    { spec: l, p: u, seated: d, standU: su, scale: h, head: p } = cs(t, r, i),
     y = l.keys,
     v = [...r].reduce((ne, T) => ne + T.charCodeAt(0), 0),
     b = 7,
@@ -5072,7 +5105,10 @@ function _M(t, r, a) {
   const S = H5(l, i);
   w.tears = !!b1[S].tears;
   const E = b6(i),
-    C = !!E && E.w === um(l.look),
+    // AUDIT FIX V3/V4: the old test compared a generic caption speaker id
+    // ("neighbor") to a puppet's look id ("vill3"), so villagers NEVER lip-synced;
+    // and any two puppets sharing a look id flapped together.
+    C = !!E && speakerOf(t, E) === r,
     M = C ? NM(i) : 0,
     A = C
       ? Math.min(1, S1((i - E.s + 0.12) / 0.25), S1((E.e + 0.18 - i) / 0.3))
@@ -5125,6 +5161,7 @@ function _M(t, r, a) {
     flip: !1,
     walk: u.moving ? (i - u.moving.t0) * FPS + u.moving.id * 91 : 0,
     seated: d,
+    standU: su,
     emo: w,
     restMouth: b1[S].mouth,
     speaking: C,
@@ -5140,12 +5177,65 @@ function _M(t, r, a) {
     emotion: S,
   };
 }
+// AUDIT FIX A1/A2 — sub-beats.
+// 18 of the 48 shots held one camera setup for 27-99s (shot 27 alone ran 99.2s
+// with 4 keys, i.e. frozen for 80s). content.ts §5 says the camera must move
+// BEFORE the line starts, so instead of re-authoring 18 shots by hand we derive
+// a camera key per caption beat: push in on the speaker for dialogue, then
+// re-establish the wide. Explicit camAbs still wins — this only fills the gaps.
+const SUBBEAT_MIN_SECONDS = 12;
+const SUBBEAT_MAX_KEYS = 6;
+const subBeatCache = new WeakMap();
+function subBeats(shot, idx) {
+  const cached = subBeatCache.get(shot);
+  if (cached) return cached;
+  const end = Ro(idx);
+  const dur = end - shot.at;
+  const existing = shot.camAbs ?? null;
+  let out = existing;
+  if (dur > SUBBEAT_MIN_SECONDS && (!existing || existing.length < SUBBEAT_MAX_KEYS)) {
+    const beats = CAPTIONS.filter((c) => c.e > shot.at && c.s < end);
+    const castKeys = Object.keys(shot.cast);
+    const guessWide = castKeys.length
+      ? castKeys.reduce((a, k) => a + shot.cast[k].keys[0].x, 0) / castKeys.length
+      : 960;
+    const wide = [Math.max(620, Math.min(1300, guessWide)), castKeys.length > 2 ? 1.16 : 1.24];
+    const keys = [[shot.at + 0.02, wide[0], 660, wide[1]]];
+    // coverage is a TOGGLE: wide -> push in -> wide -> push in.
+    let mode = "wide", lastWho = null;
+    const different = (k) => {
+      const p = keys[keys.length - 1];
+      return Math.abs(k[1] - p[1]) > 60 || Math.abs(k[3] - p[3]) > 0.06 || Math.abs(k[2] - p[2]) > 40;
+    };
+    for (const c of beats) {
+      const t0 = Math.max(shot.at + 0.3, c.s - 0.45);      // move BEFORE the line
+      if (t0 >= end - 0.6) continue;
+      const who = speakerOf(shot, c);
+      const puppet = who && shot.cast[who] ? shot.cast[who].keys[0] : null;
+      let k;
+      if (puppet && mode === "wide" && who !== lastWho) {
+        k = [t0, Math.max(400, Math.min(1520, puppet.x)), 680, 1.42, 1];
+        mode = "dialogue"; lastWho = who;
+      } else if (mode === "dialogue") {
+        k = [t0, wide[0], 660, wide[1], 1];
+        mode = "wide"; lastWho = null;
+      } else {
+        continue;
+      }
+      if (different(k)) keys.push(k);
+    }
+    if (keys.length > 1) out = keys;
+  }
+  subBeatCache.set(shot, out);
+  return out;
+}
 function DM(t, r, a) {
   const i = t.at,
     l = Ro(r);
   let u;
-  t.camAbs
-    ? (u = t.camAbs)
+  const derived = subBeats(t, r);
+  derived
+    ? (u = derived)
     : (u = (
         t.cam ?? [
           [0, 960, 540, 1],
@@ -8040,7 +8130,22 @@ const { fontFamily: Pu } = XM("normal", {
       };
     w.sort((F, V) => F.y - V.y);
     const S = d.items ?? [],
-      E = lR[d.tone],
+      // AUDIT FIX V6: `lR[d.tone]` used to snap, so a noon -> night cut stamped a
+      // 34% blue wash on ONE frame. Now it cross-fades over 0.55s either side.
+      _prevShot = SHOTS[u - 1],
+      _prevTone = _prevShot && _prevShot.tone !== d.tone ? lR[_prevShot.tone] : null,
+      _nextShot = SHOTS[u + 1],
+      _nextTone = _nextShot && _nextShot.tone !== d.tone ? lR[_nextShot.tone] : null,
+      _inRamp = _prevTone ? Math.max(0, Math.min(1, (l - d.at) / 0.55)) : 1,
+      _outRamp = _nextTone ? Math.max(0, Math.min(1, (Ro(u) - l) / 0.55)) : 1,
+      _cur = lR[d.tone],
+      _mixTo = (other, w) => ({ color: _cur.color, a: _cur.a + (other.a - _cur.a) * w }),
+      _grade = _prevTone && _inRamp < 1
+        ? _mixTo(_prevTone, 1 - _inRamp)
+        : _nextTone && _outRamp < 1
+          ? _mixTo(_nextTone, 1 - _outRamp)
+          : _cur,
+      E = _grade,
       C = `boil-${Math.floor(t / 3) % 3}`,
       M =
         d.set === "kitchen"
@@ -8164,9 +8269,6 @@ const { fontFamily: Pu } = XM("normal", {
               filter: r ? `url(#${C})` : void 0,
               children: w.map((F) => c.jsx(EM, { a: F, f: t }, F.key)),
             }),
-            S.filter((F) => F.z === "front").map((F, V) =>
-              c.jsx(W5, { it: F, f: t, t: l }, V),
-            ),
             c.jsx("rect", {
               x: -1200,
               y: -900,
@@ -8174,6 +8276,10 @@ const { fontFamily: Pu } = XM("normal", {
               height: 3200,
               fill: `rgba(${E.color},${E.a})`,
             }),
+            // AUDIT FIX V7: the lamp used to be the LAST child, i.e. a 560px
+            // #FFC97A disc painted over faces — which is why night scenes read
+            // "muddy/hot" even after the tint was dropped to 34%. It is now
+            // BEHIND everyone, so it lights the wall and not the skin.
             A &&
               M &&
               c.jsx("circle", {
@@ -8181,8 +8287,12 @@ const { fontFamily: Pu } = XM("normal", {
                 cy: M[1],
                 r: d.tone === "night" ? 560 : 420,
                 fill: "url(#lampg)",
-                opacity: d.tone === "night" ? 0.6 : 0.85,
+                opacity: d.tone === "night" ? 0.34 : 0.5,
+                style: { mixBlendMode: "screen" },
               }),
+            S.filter((F) => F.z === "front").map((F, V) =>
+              c.jsx(W5, { it: F, f: t, t: l }, V),
+            ),
           ],
         }),
         c.jsx("g", {
@@ -8203,68 +8313,326 @@ const { fontFamily: Pu } = XM("normal", {
       ],
     });
   },
+  // AUDIT FIX V5: the old table was missing the doctor and every villager
+  // variant, so those lines got no pill at all; and it mapped chhoto -> "আমি" /
+  // phupu -> "ফুফু" even when a different character was on screen. Keyed to the
+  // real `w:` ids in CAPTIONS now.
   cR = {
     shiuli: { n: "শিউলি", c: "#4d7aa6" },
     mitu: { n: "মিতু", c: "#3f8f73" },
+    mituBride: { n: "মিতু", c: "#c7313f" },
     rafiq: { n: "রফিক", c: "#3f6d4e" },
+    rafiqGroom: { n: "রফিক", c: "#3f6d4e" },
     ma: { n: "মা", c: "#8d7a9a" },
     phupu: { n: "ফুফু", c: "#c99a3a" },
     neighbor: { n: "প্রতিবেশী", c: "#8b69b0" },
+    neighbor2: { n: "প্রতিবেশী", c: "#8b69b0" },
+    vill1: { n: "পাড়ার মেয়ে", c: "#8b69b0" },
+    vill2: { n: "পাড়ার বউ", c: "#9a7bb8" },
+    vill3: { n: "পাড়ার বউ", c: "#9a7bb8" },
     chhoto: { n: "আমি", c: "#d9653f" },
     baba: { n: "মিতুর বাবা", c: "#8f6a46" },
+    doc: { n: "ডাক্তার", c: "#3f7f9a" },
+  },
+  // AUDIT FIX V3/V4: CAPTIONS uses generic speaker ids ("neighbor") while the
+  // puppets carry specific look ids ("vill3") — this is the missing bridge.
+  SPEAKER_ALIAS = {
+    neighbor: ["vill1", "vill2", "vill3", "neighbor", "neighbor2"],
+    vill1: ["vill1"], vill2: ["vill2"], vill3: ["vill3"],
+    neighbor2: ["neighbor2"],
+    doc: ["doc"], baba: ["baba"], phupu: ["phupu"],
+  },
+  // which puppet in this shot is actually delivering line `c`?
+  speakerOf = (shot, c) => {
+    if (!c || !c.w) return null;
+    const keys = Object.keys(shot.cast || {});
+    const alias = SPEAKER_ALIAS[c.w] || [c.w];
+    for (const a of alias) {
+      const hit = keys.find((k) => shot.cast[k].look === a);
+      if (hit) return hit;
+    }
+    return keys.find((k) => shot.cast[k].look === c.w) || null;
   },
   Y5 = (t) => (typeof window < "u" && window.remotion_staticBase ? pE(t) : t),
-  fR = ({ tn: t }) => {
+  // ───────────────────────────────────────────────────────────────────────────
+  //  AUDIT FIX S1/S2/V3/S3/V1/C3/V11 — speech bubbles, per content.ts §3.
+  //
+  //  Replaces the bottom-centre subtitle plate, which contradicted
+  //  "NO subtitles / SPEECH BUBBLES instead" and sat on top of the paan-bata in
+  //  every close-up of the film that is named after it.
+  //
+  //  Spec: #FFFAF0 fill · 5px aubergine border · 38px radius · hard offset
+  //  shadow · Hind Siliguri 600/46px · tail always points at the speaker's head
+  //  (projected through the LIVE camera) · 36px safe margin · name pill in the
+  //  speaker's colour · pop-in spring(11,190,.6) from the tail tip with ±0.9°
+  //  noise rotation and a 12-frame fade-out · words appear progressively over the
+  //  first 78% of the line with a stable layout.
+  //
+  //  Deliberate deviations from a naive implementation:
+  //   · the bubble never covers the speaker's own face, and it scores its
+  //     position against every OTHER character's head too — a bubble that hides
+  //     the listener kills the reaction shot;
+  //   · narration lines (no `w:`) get the same styling but no tail, parked in the
+  //     top-centre band, which is wall/sky in every set and never holds a prop;
+  //   · text is measured on a canvas, not estimated, and the plate is anchored by
+  //     the edge nearest the head, so a longer line grows away from the face.
+  // ───────────────────────────────────────────────────────────────────────────
+  bubbleWords = (txt) => txt.replace(/[“”"]/g, "").split(/\s+/).filter(Boolean),
+  bubbleMeasure = (() => {
+    const cache = new Map();
+    return (txt, font) => {
+      const key = font + "|" + txt;
+      if (cache.has(key)) return cache.get(key);
+      let w = null;
+      try {
+        if (typeof document !== "undefined") {
+          try { document.fonts && document.fonts.load(font); } catch (e) {}
+          const cv = (bubbleMeasure._cv = bubbleMeasure._cv || document.createElement("canvas"));
+          const ctx = cv.getContext("2d");
+          if (ctx) { ctx.font = font; w = ctx.measureText(txt).width; }
+        }
+      } catch (e) { w = null; }
+      if (!(w > 0)) w = txt.length * 18.5;             // headless fallback
+      cache.set(key, w);
+      return w;
+    };
+  })(),
+  fR = ({ tn: t, f: frame }) => {
     const r = zM(t);
     if (!r) return null;
-    const a = r.w ? cR[r.w] : null,
-      i = !!r.w,
-      l = Math.min(1, (t - (r.s - 0.15)) / 0.2),
-      u = Math.min(1, (r.e + 0.4 - t) / 0.3),
-      d = [...r.t].length;
+    // the opening title and the end card own those frames — three text layers on
+    // one frame (see frame 105) was unreadable
+    if (t < 1.8 || t > NARRATION_SECONDS + 0.7) return null;
+
+    const SAFE = 36;
+    const isSpeech = !!r.w;
+    // Dialogue is 46px per spec. Narration is not a puppet talking, so it gets a
+    // quieter, narrower plate (38/52, max 820px) — at 46px a 30-word narration
+    // line became a 4-line slab 1000px wide that ate the tops of everyone's hair.
+    const FS = isSpeech ? 46 : 38,
+      LH = isSpeech ? 62 : 52,
+      PADX = isSpeech ? 34 : 30,
+      PADY = isSpeech ? 26 : 22,
+      MAXW = isSpeech ? 1000 : 820;
+    const FONT = `600 ${FS}px ${Pu}`;
+
+    // ── 1. the speaker, resolved against the puppets actually on screen ──────
+    const shotNow = SHOTS[y6(t)];
+    // AUDIT FIX V12: chapter cards are drawn at the SAME time as the captions
+    // (both are driven by the shot's `at`), so every chapter change produced a
+    // card buried in three lines of dialogue. While a card is up, the bubble
+    // yields — the card is the message for those four seconds.
+    if (shotNow.card && t - shotNow.at > 0.15 && t - shotNow.at < 4.1) return null;
+    const whoKey = speakerOf(shotNow, r);
+    const who = r.w ? (cR[whoKey] || cR[r.w] || null) : null;
+
+    // ── 2. live camera → screen space (same transform the renderer uses) ─────
+    const actors = Object.keys(shotNow.cast).map((k) => _M(shotNow, k, frame));
+    const cam = autoFrame(DM(shotNow, y6(t), t), actors);
+    const hh = FM(frame, 1);
+    const z = cam.z * hh.zoom;
+    const toScreen = (wx, wy) => {
+      const dx = (wx - cam.cx) * z, dy = (wy - cam.cy) * z;
+      const rad = (hh.rot * Math.PI) / 180;
+      return {
+        x: m0 / 2 + hh.dx + dx * Math.cos(rad) - dy * Math.sin(rad),
+        y: h0 / 2 + hh.dy + dx * Math.sin(rad) + dy * Math.cos(rad),
+      };
+    };
+    // cs().head is a nominal anchor ~118px BELOW the visual crown (measured
+    // against rendered frames), so the crown is head.y - 118.
+    const headOf = (k) => {
+      const h = cs(shotNow, k, t).head;
+      return {
+        crown: toScreen(h.x, h.y - 118),
+        face: toScreen(h.x, h.y - 40),
+        anchor: toScreen(h.x, h.y),
+      };
+    };
+    const me = whoKey ? headOf(whoKey) : {
+      crown: { x: m0 / 2, y: h0 * 0.42 },
+      face: { x: m0 / 2, y: h0 * 0.42 },
+      anchor: { x: m0 / 2, y: h0 * 0.42 },
+    };
+
+    // ── 3. measure the text ─────────────────────────────────────────────────
+    const words = bubbleWords(r.t);
+    const spaceW = bubbleMeasure(" ", FONT);
+    const wordW = words.map((w) => bubbleMeasure(w, FONT));
+    const totalW = wordW.reduce((a, b) => a + b, 0) + spaceW * (words.length - 1);
+    const BW = Math.round(Math.max(380, Math.min(MAXW, totalW + PADX * 2 + 30)));
+    const innerW = BW - PADX * 2;
+    let rows = 1, rowW = 0;
+    for (const w of wordW) {
+      if (rowW > 0 && rowW + spaceW + w > innerW) { rows++; rowW = w; }
+      else rowW += (rowW > 0 ? spaceW : 0) + w;
+    }
+    const BH = rows * LH + (PADY - 4) * 2 + 6;
+
+    // ── 4. choose a position ────────────────────────────────────────────────
+    // expressed as a CSS anchor so the plate can hug its own text:
+    //   anchor "top"    → the plate's top edge is pinned, plate sits ABOVE the head
+    //   anchor "bottom" → the plate's bottom edge is pinned, plate sits BELOW
+    let left, anchorTo = "top", anchorY = 44;
+    if (!isSpeech) {
+      left = Math.round((m0 - BW) / 2);
+    } else {
+      const others = Object.keys(shotNow.cast)
+        .filter((k) => k !== whoKey)
+        .map((k) => headOf(k).crown);
+      const faceBox = (c, pad) => ({
+        x0: c.x - 150 * z - pad, x1: c.x + 150 * z + pad,
+        y0: c.y - 20 * z - pad, y1: c.y + 205 * z + pad,
+      });
+      const covered = (L, T) => others.reduce((sum, o) => {
+        const b = faceBox(o, 0);
+        const w = Math.min(L + BW, b.x1) - Math.max(L, b.x0);
+        const h = Math.min(T + BH, b.y1) - Math.max(T, b.y0);
+        return sum + (w > 0 && h > 0 ? w * h : 0);
+      }, 0);
+      const clamp = (L, T) => [
+        Math.max(SAFE, Math.min(m0 - SAFE - BW, L)),
+        Math.max(SAFE, Math.min(h0 - SAFE - BH, T)),
+      ];
+      const clearOfFace = 200;
+      const midY = me.crown.y + 120 - BH / 2;
+      const cands = [
+        [me.face.x + clearOfFace, midY],                // beside, right
+        [me.face.x - clearOfFace - BW, midY],           // beside, left
+        [me.crown.x - BW / 2, me.crown.y - 60 - BH],    // directly above (hair clearance)
+        [me.crown.x - BW / 2, me.anchor.y + 150],       // directly below
+        [SAFE, midY], [m0 - SAFE - BW, midY],           // hard to an edge
+      ];
+      let best = null, bestScore = Infinity;
+      for (const [cL, cT] of cands) {
+        const [L, T] = clamp(cL, cT);
+        const f = faceBox(me.face, 10);                  // never cover the speaker
+        const wS = Math.min(L + BW, f.x1) - Math.max(L, f.x0);
+        const hS = Math.min(T + BH, f.y1) - Math.max(T, f.y0);
+        const selfCover = wS > 0 && hS > 0 ? wS * hS : 0;
+        const otherCover = covered(L, T);
+        const dist = Math.hypot(L + BW / 2 - me.face.x, T + BH / 2 - me.face.y) / 100;
+        const score = selfCover / 60 + otherCover / 200 + dist * 0.5;
+        if (score < bestScore) { bestScore = score; best = [L, T]; }
+      }
+      left = best[0];
+      const chosenTop = best[1];
+      if (chosenTop + BH / 2 < me.face.y) { anchorTo = "top"; anchorY = chosenTop; }
+      else { anchorTo = "bottom"; anchorY = h0 - chosenTop; }
+    }
+
+    // ── 5. animation ────────────────────────────────────────────────────────
+    const appear = r.s - 0.12, vanish = r.e + 0.42;
+    const popFrames = Math.max(0, (t - appear) * FPS);
+    const pop = popFrames <= 0 ? 0
+      : 1 - Math.exp(-popFrames / 6.5) * Math.cos(popFrames / 3.4);
+    const outP = Math.max(0, Math.min(1, (vanish - t) / (12 / FPS)));
+    const scale = (0.45 + Math.min(1, pop) * 0.55) * (0.92 + outP * 0.08);
+    const seed = CAPTIONS.indexOf(r) + 1;
+    const wobble = Math.sin(seed * 12.9898 + t * 0.73) * 0.9;
+    const alpha = Math.max(0, Math.min(1,
+      Math.min((t - (r.s - 0.25)) / 0.18, (vanish - t) / 0.4)));
+    // AUDIT FIX V11b: revealing over a flat 78% of the line meant a 9.9s
+    // narration line still had 80% of its words missing at the halfway mark — a
+    // full-size plate with four words in it. Cap the reveal to a reading pace
+    // (~6.5 words/s) with a small floor, so the plate fills early and holds.
+    const lineDur = Math.max(0.4, r.e - r.s);
+    // never let the reveal outlast the line: two 1-word interjections (cue 77 at
+    // 334.4s, cue 275 at 1059.1s) are 0.4-0.6s long, so a 0.55s floor would put the
+    // only word on screen for the fade-out alone.
+    const revealDur = Math.min(lineDur * 0.9,
+      Math.max(0.55, Math.min(lineDur * 0.78, 0.6 + words.length / 6.5)));
+    const prog = Math.max(0, Math.min(1, (t - r.s) / revealDur));
+    // Dialogue reveals word-by-word (it tracks the puppet's mouth); narration is
+    // read, not spoken by anyone on screen — leaving a 30-word narration line
+    // blank for its first four seconds just looks like a rendering fault.
+    const shown = isSpeech ? Math.max(1, Math.ceil(prog * words.length)) : words.length;
+
+    // ── 6. tail — a flush TIP-tall strip pinned to the plate edge ───────────
+    //  anchor "top" (plate above the head)  → tail leaves the BOTTOM edge, down
+    //  anchor "bottom" (plate below the head) → tail leaves the TOP edge, up
+    let tailSvg = null, origin;
+    if (isSpeech) {
+      const TH = 58, TIP = 46, SH = TIP + 6;
+      const tx = Math.max(TH + 8, Math.min(BW - TH - 8, me.face.x - left));
+      const slant = Math.max(-60, Math.min(60, me.face.x - (left + tx)));
+      const tailDown = anchorTo === "top";
+      const cy = tailDown ? 3 : SH - 3;
+      const py = tailDown ? SH - 2 : 2;
+      const d = `M ${tx - TH},${cy} L ${tx + slant},${py} L ${tx + TH},${cy} Z`;
+      tailSvg = c.jsx("svg", {
+        width: BW, height: SH,
+        viewBox: `0 0 ${BW} ${SH}`,
+        style: {
+          position: "absolute", left: 0,
+          ...(tailDown ? { top: "100%", marginTop: -5 } : { top: -SH + 5 }),
+          overflow: "visible", pointerEvents: "none",
+        },
+        children: c.jsx("path", {
+          d, fill: "#fffaf0", stroke: "#2b1d33", strokeWidth: 5, strokeLinejoin: "round",
+        }),
+      });
+      origin = tailDown ? `${tx}px calc(100% + ${SH}px)` : `${tx}px ${-SH}px`;
+    }
+
+    // ── 7. name pill ────────────────────────────────────────────────────────
+    const pillW = who ? bubbleMeasure(who.n, `700 26px ${Pu}`) + 40 : 0;
+
     return c.jsx("div", {
       style: {
-        position: "absolute",
-        left: 0,
-        right: 0,
-        bottom: 46,
-        display: "flex",
-        justifyContent: "center",
-        opacity: Math.max(0, Math.min(l, u)),
-        fontFamily: Pu,
+        position: "absolute", left: 0, top: 0, width: m0, height: h0,
+        pointerEvents: "none", fontFamily: Pu,
       },
       children: c.jsxs("div", {
         style: {
-          maxWidth: 1500,
-          padding: "14px 34px 16px",
-          borderRadius: 26,
-          background: "rgba(43,29,51,0.74)",
-          border: `3px solid ${a ? a.c : "rgba(255,250,240,0.35)"}`,
-          color: "#fffaf0",
-          fontSize: d > 90 ? 40 : 46,
-          fontWeight: 600,
-          lineHeight: 1.45,
-          textAlign: "center",
-          position: "relative",
+          position: "absolute",
+          left,
+          ...(anchorTo === "bottom" ? { bottom: anchorY } : { top: anchorY }),
+          width: BW,
+          transform: `rotate(${wobble}deg) scale(${scale})`,
+          transformOrigin: origin,
+          opacity: alpha,
         },
         children: [
-          a &&
-            c.jsx("span", {
-              style: {
-                position: "absolute",
-                top: -22,
-                left: 26,
-                background: a.c,
-                color: "#fffaf0",
-                fontSize: 26,
-                fontWeight: 700,
-                padding: "0 16px",
-                borderRadius: 14,
-                border: "3px solid #2b1d33",
-              },
-              children: a.n,
-            }),
-          i ? `“${r.t}”` : r.t,
+          tailSvg,
+          c.jsxs("div", {
+            style: {
+              position: "relative",
+              boxSizing: "border-box",
+              width: BW,
+              padding: `${PADY + 2}px ${PADX}px ${PADY + 4}px`,
+              background: "#fffaf0",
+              border: "5px solid #2b1d33",
+              borderRadius: 38,
+              boxShadow: "7px 9px 0 rgba(43,29,51,0.22)",
+              fontSize: FS,
+              fontWeight: 600,
+              lineHeight: `${LH}px`,
+              color: "#2b1d33",
+              textAlign: "center",
+            },
+            children: [
+              isSpeech && who && c.jsx("div", {
+                style: {
+                  position: "absolute", top: -26, left: 24,
+                  width: pillW, textAlign: "center",
+                  padding: "3px 0 5px",
+                  background: who.c, color: "#fffaf0",
+                  border: "4px solid #2b1d33", borderRadius: 999,
+                  fontSize: 26, fontWeight: 700, lineHeight: "30px",
+                  whiteSpace: "nowrap",
+                },
+                children: who.n,
+              }),
+              words.map((w, k) =>
+                c.jsxs("span", {
+                  key: k,
+                  style: { visibility: k < shown ? "visible" : "hidden" },
+                  children: [w, k < words.length - 1 ? " " : ""],
+                })
+              ),
+            ],
+          }),
         ],
       }),
     });
@@ -8411,7 +8779,7 @@ const { fontFamily: Pu } = XM("normal", {
       style: { background: "#120d1c", overflow: "hidden" },
       children: [
         c.jsx(uR, { f: a }),
-        r && i > -0.2 && i < NARRATION_SECONDS + 0.5 && c.jsx(fR, { tn: i }),
+        r && i > -0.2 && i < NARRATION_SECONDS + 0.5 && c.jsx(fR, { tn: i, f: a }),
         c.jsx(dR, { f: a }),
         t &&
           c.jsxs(c.Fragment, {

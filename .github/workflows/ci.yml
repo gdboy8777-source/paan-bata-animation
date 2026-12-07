@@ -1,0 +1,30 @@
+name: CI (no render)
+
+# Cheap gate on every push: does the film still typecheck, build, and do all the
+# audit patches survive?  ~1 minute, so a broken push is visible immediately
+# instead of 26 minutes into a 13-runner render.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Audit patches are present
+        run: python3 fixes/apply.py --check
+      - name: Typecheck
+        run: ./node_modules/.bin/tsc --noEmit
+      - name: Build web player
+        run: npm run build
+      - name: Caption track audit
+        run: node tools/audit-timeline.mjs --strict
