@@ -22,6 +22,20 @@ CODE=$(curl -s -o /tmp/_who.json -w '%{http_code}' -H "Authorization: Bearer $GH
 LOGIN=$(python3 -c "import json;print(json.load(open('/tmp/_who.json'))['login'])")
 rm -f /tmp/_who.json
 
+# classic PATs report their scopes in a response header. This commit edits
+# .github/workflows/*, which GitHub refuses to accept from a token without
+# `workflow` scope ("refusing to allow a Personal Access Token to create or
+# update workflow"). Catch it here instead of half-way through a push.
+SCOPES=$(curl -s -D - -o /dev/null -H "Authorization: Bearer $GH_TOKEN" "$API/user" \
+  | tr -d '\r' | awk -F': ' 'tolower($1)=="x-oauth-scopes"{print $2}')
+if [ -n "$SCOPES" ]; then
+  say "classic PAT scopes: $SCOPES"
+  case ",$(echo "$SCOPES" | tr -d ' ')," in
+    *",workflow,"*) ;;
+    *) die "this classic PAT is missing the 'workflow' scope. The commit changes .github/workflows/, so GitHub will reject the push. Regenerate the token with both 'repo' and 'workflow' ticked." ;;
+  esac
+fi
+
 # can this token actually push here, and trigger workflows?
 PERM=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "$API/repos/$REPO" \
   | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('permissions',{}))")
