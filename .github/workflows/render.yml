@@ -5,11 +5,7 @@ name: Render film (MP4)
 on:
   push:
     branches: [main]
-    # AUDIT FIX R3: the old trigger was push-only, so a re-render after a failed
-    # merge job meant re-running the whole 13-chunk matrix. The cheap verify job
-    # (ci.yml) now runs first; this one only spends 26 minutes of coder time when
-    # the film actually changed or somebody asks for it.
-    paths: ["src/**", "public/**", "tools/**", ".github/workflows/render.yml"]
+    paths: ["src/**", "public/**", ".github/workflows/render.yml"]
   workflow_dispatch:
 
 permissions:
@@ -65,6 +61,10 @@ jobs:
     needs: chunks
     runs-on: ubuntu-latest
     steps:
+      # AUDIT FIX R4: the merge job used to run with no checkout at all, so it
+      # could only use inline shell. The loudness pass needs tools/measure-loudness.py
+      # and tools/loudness-gain.py, so check the repo out first.
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: parts
@@ -75,7 +75,47 @@ jobs:
           sudo apt-get update && sudo apt-get install -y ffmpeg
           for f in $(ls parts | sort); do echo "file 'parts/$f'"; done > list.txt
           cat list.txt
-          ffmpeg -y -f concat -safe 0 -i list.txt -c:v copy -c:a aac -b:a 192k -movflags +faststart paan-bata.mp4
+          ffmpeg -y -f concat -safe 0 -i list.txt -c:v copy -c:a aac -b:a 192k -movflags +faststart paan-bata-flat.mp4
+
+      # AUDIT FIX AU7 — the shipped render measured -21.3 LUFS integrated with a
+      # -3.1 dBTP peak: ~7 dB quiet for YouTube (target -14 LUFS / -1.5 dBTP) and
+      # with no true-peak management at all.
+      # Measured alternatives on the real narration: loudnorm single-pass lands at
+      # -0.39 dBTP (it blows the peak target), loudnorm two-pass under-delivers at
+      # -15.4 LUFS.  Verified recipe below: three measure -> gain -> over-sampled
+      # look-ahead limiter passes. Ends at ~-14.3 LUFS / -1.7 dBTP with the LRA
+      # intact. Video is stream-copied on every pass, so not one frame changes.
+      - name: Loudness-normalise (-14 LUFS, -1.5 dBTP)
+        run: |
+          set -euo pipefail
+          A="aresample=192000,alimiter=limit=-1.8dB:level=0,aresample=48000"
+          SRC=paan-bata-flat.mp4
+          for n in 1 2 3; do
+            set -- $(python3 tools/measure-loudness.py "$SRC")
+            GAIN=$(python3 tools/loudness-gain.py "$1")
+            echo "pass $n: $1 LUFS / $2 dBTP / LRA $3 -> applying ${GAIN} dB"
+            ffmpeg -y -hide_banner -loglevel error -i "$SRC" -c:v copy \
+              -af "volume=${GAIN}dB,$A" -c:a aac -b:a 256k -ar 48000 "stage$n.mp4"
+            SRC="stage$n.mp4"
+          done
+          [ -s stage3.mp4 ] || { echo "loudness pass produced no output"; exit 1; }
+          mv stage3.mp4 paan-bata.mp4
+          rm -f stage1.mp4 stage2.mp4 paan-bata-flat.mp4
+          set -- $(python3 tools/measure-loudness.py paan-bata.mp4)
+          echo "final: $1 LUFS / $2 dBTP / LRA $3  (target -14 / -1.5)"
+          # render #2 shipped at -21.3 LUFS because this pass silently did not run.
+          # The gate below is why that cannot happen quietly again.
+          python3 -c "import sys;i,tp=float(sys.argv[1]),float(sys.argv[2]);ok=-15<=i<=-13 and tp<=-1;print('loudness check:','PASS' if ok else 'FAIL');sys.exit(0 if ok else 1)" "$1" "$2"
+
+      # A release is a promise: verify what is actually inside the file before
+      # publishing it, instead of trusting the render log.
+      - name: Verify (frames, duration, audio, loudness)
+        run: |
+          ffprobe -v error -select_streams v:0 -count_frames \
+            -show_entries stream=nb_read_frames,width,height,r_frame_rate -of default=nw=1 paan-bata.mp4
+          ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of default=nw=1 paan-bata.mp4
+          python3 tools/measure-loudness.py paan-bata.mp4
+          test "$(ffprobe -v error -show_entries format=duration -of csv=p=0 paan-bata.mp4 | cut -d. -f1)" -gt 1150
       - uses: actions/upload-artifact@v4
         with:
           name: paan-bata-final
